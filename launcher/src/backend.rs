@@ -10,6 +10,9 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
 pub const REPO: &str = "HenryJayZ/Horizon-Offline-Launcher";
+/// The game itself (`horizon-rust/horizon`, Minecraft 26.3 rewritten in Rust): game versions and
+/// Nightlies are read from the Horizon team's repo, not from this fork. Launcher releases stay on `REPO`.
+pub const GAME_REPO: &str = "horizon-rust/horizon";
 pub const README_URL: &str = "https://github.com/horizon-rust/horizon/blob/main/launcher/README.md";
 /// The players' page on connecting an AI agent (the website's docs/agents.md).
 pub const AGENT_DOCS_URL: &str = "https://playhorizon.dev/docs/agents";
@@ -666,9 +669,17 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     release_order(a).cmp(&release_order(b))
 }
 
-/// Every published release of the repository, both kinds, as GitHub's JSON (kept on disk with its
-/// ETag, and read through Kira's mirror past GitHub's rate limit: [`crate::github`]).
+/// Every published release of the game repository, both kinds, as GitHub's JSON (kept on disk with
+/// its ETag, and read through Kira's mirror past GitHub's rate limit: [`crate::github`]).
+/// Read from `GAME_REPO` (the Horizon team), not this fork; launcher releases are read separately.
 fn release_list() -> Result<serde_json::Value, String> {
+    crate::github::json(&format!(
+        "https://api.github.com/repos/{GAME_REPO}/releases?per_page=100"
+    ))
+}
+
+/// Every published release of this fork (the launcher's own), newest first, for self-update checks.
+fn launcher_release_list() -> Result<serde_json::Value, String> {
     crate::github::json(&format!(
         "https://api.github.com/repos/{REPO}/releases?per_page=100"
     ))
@@ -3314,13 +3325,30 @@ fn launcher_update_from(releases: &[Release], own: &str) -> Option<Release> {
         .cloned()
 }
 
-/// Load the game's release list and both update kinds from the same GitHub response.
+/// Load the game's release list from the Horizon team (`GAME_REPO`), then both update kinds.
 /// Publish the game releases before any fallback lookups for older launcher tags, so those
-/// lookups cannot hold up the release pages or opening animation. A list error reaches both.
+/// lookups cannot hold up the release pages or opening animation. A game-list error reaches both.
+/// Launcher releases come from this fork (`REPO`), separately, never from the game repo.
 pub fn releases_and_updates(
     on_releases: impl FnOnce(Result<Vec<Release>, String>),
 ) -> Result<Updates, String> {
-    releases_and_updates_with(release_list, installed, launcher_releases_in, on_releases)
+    let list = match release_list() {
+        Ok(list) => list,
+        Err(e) => {
+            on_releases(Err(e.clone()));
+            return Err(e);
+        }
+    };
+    let releases = game_releases(&list);
+    let installed_versions = installed();
+    let horizon = horizon_update(&installable_updates(&releases), &installed_versions)
+        .or_else(|| architecture_update(&releases, &installed_versions));
+    on_releases(Ok(releases));
+    let launcher_list = launcher_release_list().unwrap_or(serde_json::Value::Null);
+    Ok(Updates {
+        horizon,
+        launcher: launcher_update(&launcher_releases_in(&launcher_list)),
+    })
 }
 
 fn releases_and_updates_with(
