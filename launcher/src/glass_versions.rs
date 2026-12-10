@@ -187,22 +187,49 @@ impl Launcher {
                 )
                 .child(import),
         );
+        // Installed folders the release list no longer reaches (the newest 100 releases can
+        // have moved past an old Nightly): they still get their card, with Use and Remove,
+        // instead of becoming invisible and undeletable in the window.
+        let listed: Vec<String> = match &self.releases {
+            Load::Ready(r) => r.iter().map(|x| x.tag.clone()).collect(),
+            _ => Vec::new(),
+        };
+        let local = |keep: &dyn Fn(&String) -> bool| {
+            self.installed
+                .iter()
+                .chain(&self.removing)
+                .filter(|v| keep(v))
+                .cloned()
+                .collect::<Vec<String>>()
+        };
+        let native: Vec<String> = local(&|v| native_mods::is_native(v));
+        let imported: Vec<String> = local(&|v| build_import::is_imported(v));
+        let unlisted: Vec<String> = local(&|v| {
+            !build_import::is_imported(v) && !native_mods::is_native(v) && !listed.contains(v)
+        });
         page = page
             .children(self.import_error.clone().map(|e| notice(e, &t).mb(px(10.))))
             .children(self.glass_local_builds(
                 "Native mod builds",
-                native_mods::is_native,
+                native,
                 None,
                 on_disk,
                 cx,
             ))
             .children(self.glass_local_builds(
                 "Imported builds",
-                build_import::is_imported,
+                imported,
                 Some(tr(
                     "Unsigned: you picked these programs yourself, and Horizon can't \
                     check where they came from. Updates never replace them.",
                 )),
+                on_disk,
+                cx,
+            ))
+            .children(self.glass_local_builds(
+                "Installed builds",
+                unlisted,
+                None,
                 on_disk,
                 cx,
             ));
@@ -515,18 +542,11 @@ impl Launcher {
     fn glass_local_builds(
         &self,
         title: &str,
-        is: fn(&str) -> bool,
+        tags: Vec<String>,
         notice_: Option<&str>,
         on_disk: &dyn Fn(&String) -> Option<u64>,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let tags: Vec<String> = self
-            .installed
-            .iter()
-            .chain(&self.removing)
-            .filter(|v| is(v))
-            .cloned()
-            .collect();
         (!tags.is_empty()).then(|| {
             let mut d = div()
                 .flex()
