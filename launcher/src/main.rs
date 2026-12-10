@@ -1404,7 +1404,19 @@ impl Launcher {
                                 "{version} available",
                                 &[("version", update_name(r))],
                             )),
-                            None => glass_toast::say(tr("Up to date")),
+                            None => {
+                                let latest = match &self.releases {
+                                    Load::Ready(list) => backend::latest(list),
+                                    _ => None,
+                                };
+                                match latest {
+                                    Some(r) => glass_toast::say(trf(
+                                        "Latest: {version}",
+                                        &[("version", update_name(r))],
+                                    )),
+                                    None => glass_toast::say(tr("Up to date")),
+                                }
+                            }
                         }
                     }
                     if self.settings.auto_install() {
@@ -1415,8 +1427,11 @@ impl Launcher {
                     }
                 }
                 Msg::Updates(Err(e)) => {
-                    self.checking_versions = false;
-                    self.update_error = Some(e);
+                    let checking = std::mem::take(&mut self.checking_versions);
+                    self.update_error = Some(e.clone());
+                    if checking {
+                        glass_toast::say(e);
+                    }
                 }
                 Msg::NativeProgress(step) => self.native_step = Some(step),
                 Msg::Native(result) => {
@@ -3918,7 +3933,13 @@ impl Launcher {
         let horizon = match (&self.updates.horizon, &self.update_error) {
             (Some(r), _) => trf("{version} available", &[("version", update_name(r))]),
             (None, Some(e)) => e.clone(),
-            (None, None) if self.checked.is_some() => tr("Up to date").to_string(),
+            (None, None) if self.checked.is_some() => match &self.releases {
+                Load::Ready(list) => backend::latest(list).map_or_else(
+                    || tr("Up to date").to_string(),
+                    |r| trf("Latest: {version}", &[("version", update_name(r))]),
+                ),
+                _ => tr("Up to date").to_string(),
+            },
             _ => tr("Checking…").to_string(),
         };
         let horizon_action = self
