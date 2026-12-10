@@ -245,6 +245,9 @@ struct Launcher {
     updates: Updates,
     checked: Option<Instant>,
     update_error: Option<String>,
+    /// A version check the picker's Refresh button asked for: its button shows the wait, and its
+    /// answer comes back as a toast.
+    checking_versions: bool,
     self_update: SelfUpdate,
     self_update_hidden: bool,
     /// The Horizon version being installed as an update, and whether it becomes the selected one.
@@ -610,6 +613,7 @@ impl Launcher {
             updates: Updates::default(),
             checked: None,
             update_error: None,
+            checking_versions: false,
             // The installer the last Update started could not put the new launcher in place.
             self_update: horizon_launcher::update_handoff::take_failure()
                 .map_or(SelfUpdate::Idle, |e| SelfUpdate::Stuck(Some(e))),
@@ -1393,6 +1397,16 @@ impl Launcher {
                 Msg::Updates(Ok(updates)) => {
                     self.update_error = None;
                     self.updates = *updates;
+                    // A Refresh the player asked for answers back, so it never looks like nothing happened.
+                    if std::mem::take(&mut self.checking_versions) {
+                        match &self.updates.horizon {
+                            Some(r) => glass_toast::say(trf(
+                                "{version} available",
+                                &[("version", update_name(r))],
+                            )),
+                            None => glass_toast::say(tr("Up to date")),
+                        }
+                    }
                     if self.settings.auto_install() {
                         self.install_update();
                     }
@@ -1400,7 +1414,10 @@ impl Launcher {
                         self.update_launcher(release);
                     }
                 }
-                Msg::Updates(Err(e)) => self.update_error = Some(e),
+                Msg::Updates(Err(e)) => {
+                    self.checking_versions = false;
+                    self.update_error = Some(e);
+                }
                 Msg::NativeProgress(step) => self.native_step = Some(step),
                 Msg::Native(result) => {
                     // The last step of a build that worked says how it went.

@@ -652,7 +652,8 @@ impl Launcher {
         );
         // Beside the version: the picker lists what the releases and the folders on disk say, so
         // a refresh asks for both again (the newest official release, and anything installed
-        // since).
+        // since). While it waits the icon is "…", and its answer comes back as a toast.
+        let checking = self.checking_versions;
         let refresh = keyboard(
             div()
                 .id("picker-refresh")
@@ -664,10 +665,23 @@ impl Launcher {
                 .w(px(TALL))
                 .rounded(px(radius::LARGE))
                 .bg(white(fill::BUTTON))
-                .hover(|s| s.bg(white(fill::ACTIVE)))
-                .cursor_pointer()
-                .child(ui::icon("refresh", 18., white(ink::NOTE)))
+                .when(!checking, |d| {
+                    d.hover(|s| s.bg(white(fill::ACTIVE))).cursor_pointer()
+                })
+                .when(checking, |d| d.opacity(0.6))
+                .child(if checking {
+                    ui::text(15., FontWeight::MEDIUM, ink::NOTE)
+                        .child("…")
+                        .into_any_element()
+                } else {
+                    ui::icon("refresh", 18., white(ink::NOTE)).into_any_element()
+                })
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if this.checking_versions {
+                        return;
+                    }
+                    this.checking_versions = true;
+                    crate::glass_toast::say(tr("Checking…"));
                     this.installed = crate::backend::installed();
                     this.check_updates();
                     cx.notify();

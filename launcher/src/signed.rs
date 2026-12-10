@@ -4,12 +4,26 @@
 //! with the SHA-256 pinned for it in legacy-releases.txt (a rollback). Anything else is refused
 //! with a message saying why.
 
-use crate::backend::REPO;
+use crate::backend::{GAME_REPO, REPO};
 use horizon_release_sign::{PublicKey, SIGNATURE, SIGNATURE_V2, SUMS};
+
+/// The repository a release's attached files download from: this fork's for the launcher's own
+/// releases, the Horizon team's for the game and its Nightlies ([`GAME_REPO`]). Downloading a
+/// Nightly's `SHA256SUMS.v2.sig` from the fork's releases finds nothing and refuses the install.
+fn release_repo(tag: &str) -> &'static str {
+    if crate::backend::launcher_version(tag).is_some() {
+        REPO
+    } else {
+        GAME_REPO
+    }
+}
 
 /// Where a release's attached file downloads from (GitHub's fixed address for it).
 pub fn asset_url(tag: &str, name: &str) -> String {
-    format!("https://github.com/{REPO}/releases/download/{tag}/{name}")
+    format!(
+        "https://github.com/{}/releases/download/{tag}/{name}",
+        release_repo(tag)
+    )
 }
 
 /// The signed SHA-256 of `asset` in release `tag`, fetching its SHA256SUMS and SHA256SUMS.sig
@@ -89,7 +103,9 @@ mod tests {
         let signature = key.sign("v2099.01.01", sums.as_bytes());
         // GitHub as it answers for a signed release (any tag: the files are what a replay would serve).
         let signed = |url: &str| -> Result<Option<Vec<u8>>, String> {
-            assert!(url.starts_with("https://github.com/HenryJayZ/Horizon-Offline-Launcher/releases/download/"));
+            assert!(url.starts_with(&format!(
+                "https://github.com/{GAME_REPO}/releases/download/"
+            )));
             Ok(Some(
                 if url.ends_with(".sig") {
                     signature.clone()
