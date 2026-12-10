@@ -484,6 +484,10 @@ impl Launcher {
                     cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.settings.selected = Some(t1.clone());
                         this.save_settings();
+                        // Use means use it now: let the instance follow this version, and go
+                        // Home, where Play is — not left sitting on the Versions page.
+                        this.pin_version(None);
+                        this.go(Page::Play);
                         cx.notify();
                     }),
                 ),

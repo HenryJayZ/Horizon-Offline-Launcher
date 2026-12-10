@@ -403,6 +403,12 @@ struct Launcher {
     starting_client: Option<String>,
     /// Play was pressed on a version not prepared yet: it starts once this preparation ends well.
     play_when_prepared: Option<String>,
+    /// Play was pressed with automatic installs on: check for a newer game first, then install,
+    /// select and play it in the same press.
+    play_after_check: bool,
+    /// That check found a newer game and it is installing now: Play continues once it lands
+    /// (prepare the new version if needed, then start it).
+    play_after_update: bool,
     /// Join a friend: the code typed on the Play page, and the one the game
     /// starting now joins.
     friend_code: line_edit::LineEdit,
@@ -710,6 +716,8 @@ impl Launcher {
             dev_options: false,
             starting_client: None,
             play_when_prepared: None,
+            play_after_check: false,
+            play_after_update: false,
             friend_code: line_edit::LineEdit::new(String::new(), 256, 32),
             friend_focused: false,
             window_width: 0.,
@@ -1359,8 +1367,16 @@ impl Launcher {
                                     let _ = tx.send(Msg::Pruned(backend::prune_old_versions()));
                                 });
                             }
+                            // Play pressed this install: continue into the new version now
+                            // (preparing it first when it has no prepared files yet).
+                            if std::mem::take(&mut self.play_after_update) {
+                                self.play_or_prepare();
+                            }
                         }
-                        Err(e) => self.install_error = Some((tag, e)),
+                        Err(e) => {
+                            self.play_after_update = false;
+                            self.install_error = Some((tag, e));
+                        }
                     }
                     if let Some(next) = self.install_next.take() {
                         self.install_for_instance(next);
@@ -1419,6 +1435,15 @@ impl Launcher {
                             }
                         }
                     }
+                    // Play asked for this check: a newer game installs below and hands back to
+                    // Play when it lands; none found, or the check failed, plays what is selected.
+                    if std::mem::take(&mut self.play_after_check) {
+                        if self.updates.horizon.is_some() {
+                            self.play_after_update = true;
+                        } else {
+                            self.play_or_prepare();
+                        }
+                    }
                     if self.settings.auto_install() {
                         self.install_update();
                     }
@@ -1428,9 +1453,13 @@ impl Launcher {
                 }
                 Msg::Updates(Err(e)) => {
                     let checking = std::mem::take(&mut self.checking_versions);
+                    let play_check = std::mem::take(&mut self.play_after_check);
                     self.update_error = Some(e.clone());
-                    if checking {
+                    if checking || play_check {
                         glass_toast::say(e);
+                    }
+                    if play_check {
+                        self.play_or_prepare();
                     }
                 }
                 Msg::NativeProgress(step) => self.native_step = Some(step),
@@ -1865,6 +1894,53 @@ impl Launcher {
         }
         self.starting_pack = None;
         self.start_client(tag);
+    }
+
+    /// Play now, preparing first when the selected version has no prepared files yet (any
+    /// installed release or Nightly can be prepared), as the official launcher does.
+    fn play_or_prepare(&mut self) {
+        let Some(tag) = self.selected().cloned() else {
+            return;
+        };
+        if backend::is_prepared(&tag) {
+            self.play();
+        } else {
+            self.play_when_prepared = Some(tag);
+            self.prepare(backend::MinecraftFrom::Install);
+        }
+    }
+
+    /// One Play press with automatic installs on: look for a newer game first; install it,
+    /// select it and prune the old versions (the install's own steps); then prepare the new
+    /// version if needed and start it. An instance pinned to its own version never moves: it
+    /// just plays. A failed check still plays what is selected.
+    fn play_with_updates(&mut self) {
+        if self.client.is_some()
+            || self.starting_client.is_some()
+            || self.preparing
+            || self.installing.is_some()
+        {
+            return;
+        }
+        let pinned = self
+            .selected_instance()
+            .is_some_and(|i| i.version.is_some());
+        if pinned {
+            self.play_or_prepare();
+            return;
+        }
+        if let Some(release) = self.updates.horizon.clone() {
+            self.play_after_update = true;
+            glass_toast::say(trf(
+                "Updating to {version}",
+                &[("version", update_name(&release))],
+            ));
+            self.install_update();
+            return;
+        }
+        self.play_after_check = true;
+        glass_toast::say(tr("Checking…"));
+        self.check_updates();
     }
 
     /// Starts a Java instance's Minecraft, joining `server` if given: its files and Java first
@@ -2569,13 +2645,15 @@ fn sign_in_change(shown: &mut Option<SignInState>, next: SignInState) -> Option<
     Some(next)
 }
 
-/// `owner`: whether an account here owns the game, by the keychain (`Launcher::owner`).
-fn play_press(prepared: bool, owner: Option<bool>, busy: bool) -> PlayPress {
-    match (prepared, owner) {
-        _ if busy => PlayPress::Nothing,
-        (true, _) => PlayPress::Play,
-        (false, Some(true)) => PlayPress::PrepareThenPlay,
-        (false, _) => PlayPress::Nothing,
+/// `can_prepare`: this player may run the preparation and the game that follows it — an account
+/// here owns the game, or developer offline names are on (`settings.dev_offline`, which plays
+/// with no owner). Without either, signing in comes first and Play stays off.
+fn play_press(prepared: bool, busy: bool, can_prepare: bool) -> PlayPress {
+    match (prepared, busy, can_prepare) {
+        (_, true, _) => PlayPress::Nothing,
+        (true, _, _) => PlayPress::Play,
+        (false, _, true) => PlayPress::PrepareThenPlay,
+        (false, _, _) => PlayPress::Nothing,
     }
 }
 
@@ -2583,7 +2661,7 @@ fn play_press(prepared: bool, owner: Option<bool>, busy: bool) -> PlayPress {
 /// code, a pack's Play) starts it now: only when Play would play. Never while a preparation runs:
 /// the game would open on half-written files.
 fn starts_now(prepared: bool, preparing: bool, running: bool) -> bool {
-    play_press(prepared, None, preparing || running) == PlayPress::Play
+    play_press(prepared, preparing || running, false) == PlayPress::Play
 }
 
 /// Whether `tag` can start being deleted now: it is installed, no install is writing it, and it
@@ -6025,22 +6103,17 @@ mod tests {
         );
     }
 
-    /// An owner's Play works on a version not prepared yet: it prepares it (downloading
-    /// Minecraft from Mojang when this computer has no install), then plays. Without an owner
-    /// it stays off: signing in comes first.
+    /// Play on a version not prepared yet prepares it first, for whoever may play after it:
+    /// an owner, or developer offline names. Without either it stays off.
     #[test]
     fn play_prepares_first_for_an_owner() {
         use super::{play_press, PlayPress};
-        assert_eq!(play_press(true, Some(true), false), PlayPress::Play);
-        assert_eq!(play_press(true, None, false), PlayPress::Play);
-        assert_eq!(
-            play_press(false, Some(true), false),
-            PlayPress::PrepareThenPlay
-        );
-        assert_eq!(play_press(false, Some(false), false), PlayPress::Nothing);
-        assert_eq!(play_press(false, None, false), PlayPress::Nothing);
-        assert_eq!(play_press(false, Some(true), true), PlayPress::Nothing);
-        assert_eq!(play_press(true, Some(true), true), PlayPress::Nothing);
+        assert_eq!(play_press(true, false, false), PlayPress::Play);
+        assert_eq!(play_press(true, false, true), PlayPress::Play);
+        assert_eq!(play_press(false, false, true), PlayPress::PrepareThenPlay);
+        assert_eq!(play_press(false, false, false), PlayPress::Nothing);
+        assert_eq!(play_press(false, true, true), PlayPress::Nothing);
+        assert_eq!(play_press(true, true, true), PlayPress::Nothing);
     }
 
     /// A server's Join (and every other shortcut) waits like Play: not while the version's

@@ -440,17 +440,39 @@ impl Launcher {
                     })),
             ),
             None => {
+                // With automatic installs on, Play is the whole journey in one press: check,
+                // install and select a newer game, prune the old ones, prepare, then start.
+                let auto = self.settings.auto_install();
                 let (label, icon) = match &update {
-                    Some(_) => (tr("Update"), "download-04"),
-                    None => (tr("Play"), "play"),
+                    Some(_) if !auto => (tr("Update"), "download-04"),
+                    _ => (tr("Play"), "play"),
                 };
-                let press = play_press(ready, self.owner, false);
+                let can_prepare = self.owner == Some(true) || self.settings.dev_offline;
+                let press = play_press(ready, false, can_prepare);
+                let playable = matches!(
+                    &press,
+                    PlayPress::Play | PlayPress::PrepareThenPlay
+                );
                 let main = body(label.into(), icon).id("play").cursor_pointer();
                 let main = match (&update, press) {
+                    (Some(_), _) if auto => main.on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.picker.open = false;
+                            this.play_with_updates();
+                            cx.notify();
+                        }),
+                    ),
                     (Some(_), _) => main.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.install_update();
                         cx.notify();
                     })),
+                    (None, _) if auto && playable => main.on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.picker.open = false;
+                            this.play_with_updates();
+                            cx.notify();
+                        }),
+                    ),
                     (None, PlayPress::Play) => {
                         main.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.picker.open = false;
